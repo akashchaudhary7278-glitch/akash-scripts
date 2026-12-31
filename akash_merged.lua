@@ -128,9 +128,22 @@ local show = show or function(name)
 	end
 end
 
-local aimEnabled, holding, target = false, false, nil
-local radius, maxDistance, teamCheck, wallCheck, smoothness = 150, 500, false, true, 0.22
-local espEnabled, wantedEnabled, lawEnabled, cashEnabled, printerEnabled = true, true, true, true, true
+-- Aimbot config (matching message 2.txt)
+local LOCK_RADIUS = 150
+local TARGET_PART = "Head"
+local MAX_DISTANCE = 500
+local teamCheck = false
+
+local aimEnabled = false
+local isTrackingActive = false
+local currentTarget = nil
+
+-- ESP config
+local espEnabled = true
+local wantedEnabled = true
+local lawEnabled = true
+local cashEnabled = true
+local printerEnabled = true
 local nameMode = "displayname"
 local lawTeams = { Police = true, Military = true, Mi5 = true }
 
@@ -138,13 +151,30 @@ pcall(function()
 	StarterGui:SetCore("SendNotification", { Title = "System Notification", Text = "Author: SynX2025 (Merged)", Duration = 5 })
 end)
 
-local aimGui = make("ScreenGui", { Name = "PlayerAim", ResetOnSpawn = false, Enabled = false }, player.PlayerGui)
-local circle = make("Frame", {
-	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(radius * 2, radius * 2), BackgroundTransparency = 1
-}, aimGui)
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
-make("UIStroke", { Color = RED, Thickness = 2, Transparency = 0.3 }, circle)
+-- FOV Circle Gui
+local aimGui = Instance.new("ScreenGui")
+aimGui.Name = "InstantLockGui"
+aimGui.ResetOnSpawn = false
+aimGui.Enabled = aimEnabled
+aimGui.Parent = player:WaitForChild("PlayerGui")
+
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+fovCircle.Size = UDim2.new(0, LOCK_RADIUS * 2, 0, LOCK_RADIUS * 2)
+fovCircle.BackgroundTransparency = 1
+fovCircle.Parent = aimGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(1, 0)
+uiCorner.Parent = fovCircle
+
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Thickness = 2
+uiStroke.Color = Color3.fromRGB(255, 0, 0)
+uiStroke.Transparency = 0.3
+uiStroke.Parent = fovCircle
 
 local function addSwitch(labelText, defaultState, accentColor, onChange)
 	local r = row(pages.Main)
@@ -172,6 +202,7 @@ local function addSwitch(labelText, defaultState, accentColor, onChange)
 	return setState
 end
 
+-- ESP helpers
 local function getCashValue(plr)
 	local stats = plr:FindFirstChild("leaderstats")
 	local cash = stats and stats:FindFirstChild("Dosh")
@@ -323,10 +354,14 @@ local function cleanupAllESP()
 	end
 end
 
+-- UI Controls
 local setAimEnabled = addSwitch("Aim Bot", aimEnabled, RED, function(state)
-	aimEnabled, aimGui.Enabled, holding, target = state, state, false, nil
+	aimEnabled = state
+	aimGui.Enabled = state
+	isTrackingActive = false
+	currentTarget = nil
 end)
-addSwitch("Wall Check", wallCheck, RED, function(state) wallCheck = state end)
+
 local setEspEnabled = addSwitch("ESP Display", espEnabled, WHITE, function(state)
 	espEnabled = state
 	refreshPlayersESP()
@@ -346,35 +381,38 @@ local function cycleNameMode()
 end
 nameBtn.Activated:Connect(cycleNameMode)
 
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
+-- Aimbot target search (same as message 2.txt)
+local function findTargetInRadius()
+	local screenCenter = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+	local closestTarget = nil
+	local shortestDistance = LOCK_RADIUS
 
-local function isVisible(char, headPos)
-	if not wallCheck then return true end
-	rayParams.FilterDescendantsInstances = player.Character and { player.Character } or {}
-	local res = workspace:Raycast(camera.CFrame.Position, headPos - camera.CFrame.Position, rayParams)
-	return not res or res.Instance:IsDescendantOf(char)
-end
-
-local function findTarget()
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not root then return nil end
-	local center, closest, best = camera.ViewportSize / 2, nil, radius
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player and not (teamCheck and player.Team and plr.Team == player.Team) then
-			local char = plr.Character
-			local head = char and char:FindFirstChild("Head")
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if head and hum and hum.Health > 0 and (head.Position - root.Position).Magnitude <= maxDistance then
-				local p, onScreen = camera:WorldToViewportPoint(head.Position)
-				if onScreen then
-					local d = (Vector2.new(p.X, p.Y) - center).Magnitude
-					if d < best and isVisible(char, head.Position) then best, closest = d, head end
+		if plr ~= player and not (teamCheck and player.Team and plr.Team == player.Team) and plr.Character then
+			local targetPart = plr.Character:FindFirstChild(TARGET_PART)
+			local humanoid = plr.Character:FindFirstChildOfClass("Humanoid")
+			local localRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+
+			if targetPart and humanoid and humanoid.Health > 0 and localRoot then
+				local distanceBetween = (targetPart.Position - localRoot.Position).Magnitude
+				if distanceBetween <= MAX_DISTANCE then
+					local screenPos, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+					if onScreen then
+						local screenDistance = (screenCenter - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+						if screenDistance < shortestDistance then
+							shortestDistance = screenDistance
+							closestTarget = targetPart
+						end
+					end
 				end
 			end
 		end
 	end
-	return closest
+	return closestTarget
+end
+
+local function isRightClick(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton2
 end
 
 local inputBeganConn = UIS.InputBegan:Connect(function(input, processed)
@@ -383,15 +421,29 @@ local inputBeganConn = UIS.InputBegan:Connect(function(input, processed)
 		return
 	end
 	if processed then return end
-	if input.UserInputType == Enum.UserInputType.MouseButton3 then setAimEnabled(not aimEnabled)
-	elseif aimEnabled and input.UserInputType == Enum.UserInputType.MouseButton2 then holding, target = true, nil
-	elseif input.KeyCode == Enum.KeyCode.RightBracket then setEspEnabled(not espEnabled)
-	elseif input.KeyCode == Enum.KeyCode.LeftBracket then cycleNameMode()
+
+	if input.KeyCode == Enum.KeyCode.F1 or input.UserInputType == Enum.UserInputType.MouseButton3 then
+		setAimEnabled(not aimEnabled)
+		return
+	elseif input.KeyCode == Enum.KeyCode.RightBracket then
+		setEspEnabled(not espEnabled)
+		return
+	elseif input.KeyCode == Enum.KeyCode.LeftBracket then
+		cycleNameMode()
+		return
+	end
+
+	if aimEnabled and isRightClick(input) then
+		isTrackingActive = true
+		currentTarget = nil
 	end
 end)
 
 local inputEndedConn = UIS.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton2 then holding, target = false, nil end
+	if isRightClick(input) then
+		isTrackingActive = false
+		currentTarget = nil
+	end
 end)
 
 task.spawn(function()
@@ -422,20 +474,48 @@ local playerRemovingConn = Players.PlayerRemoving:Connect(function(plr)
 	if cashConnections[plr] then cashConnections[plr]:Disconnect(); cashConnections[plr] = nil end
 end)
 
+-- Instant rendering layer (per frame, sticky lock like message 2.txt)
 local renderConn = RunService.RenderStepped:Connect(function()
-	if not aimEnabled or not holding then return end
 	camera = workspace.CurrentCamera
 	if not camera then return end
-	target = findTarget()
-	if not target then return end
-	local char = target.Parent
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not hum or hum.Health <= 0 or not root or (target.Position - root.Position).Magnitude > maxDistance or not isVisible(char, target.Position) then
-		target = nil
-		return
+
+	if aimEnabled and isTrackingActive then
+		if not currentTarget or not currentTarget.Parent then
+			currentTarget = findTargetInRadius()
+		else
+			local character = currentTarget.Parent
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local localRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+
+			if not humanoid or humanoid.Health <= 0 or not localRoot then
+				currentTarget = nil
+			else
+				local distanceBetween = (currentTarget.Position - localRoot.Position).Magnitude
+				if distanceBetween > MAX_DISTANCE then
+					currentTarget = nil
+				end
+			end
+		end
+
+		if currentTarget and currentTarget.Parent then
+			local character = currentTarget.Parent
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local localRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+
+			if humanoid and humanoid.Health > 0 and localRoot then
+				local distanceBetween = (currentTarget.Position - localRoot.Position).Magnitude
+				if distanceBetween <= MAX_DISTANCE then
+					camera.CFrame = CFrame.lookAt(camera.CFrame.Position, currentTarget.Position)
+				else
+					currentTarget = nil
+				end
+			else
+				currentTarget = nil
+			end
+		end
+	else
+		currentTarget = nil
 	end
-	camera.CFrame = camera.CFrame:Lerp(CFrame.lookAt(camera.CFrame.Position, target.Position), math.clamp(smoothness, 0.01, 1))
 end)
 
 local elapsed = 0
@@ -460,3 +540,8 @@ end)
 
 refreshPlayersESP()
 show("Main")
+```[cite: 3, 4]
+
+Loadstring call wahi rakhna:
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/akashchaudhary7278-glitch/akash-scripts/refs/heads/main/akash_merged.lua"))()
